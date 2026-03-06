@@ -239,11 +239,17 @@ if __name__ == "__main__":
     if not args.vault:
         parser.error("vault path is required (pass as argument or set OBSIDIAN_VAULT env var)")
 
+    log_dir = Path.home() / "Library" / "Logs" / "obsidian-db"
+    log_dir.mkdir(parents=True, exist_ok=True)
+
     level = logging.DEBUG if args.debug else logging.INFO
     logging.basicConfig(
         format="%(asctime)s [%(levelname)s] %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S",
         level=level,
+        handlers=[
+            logging.FileHandler(log_dir / "sync.log"),
+            logging.StreamHandler(),
+        ],
     )
     sync_vault(args.vault, args.db, full=args.full)
-'/Users/jordan/Library/CloudStorage/GoogleDrive-jordan.shaw@sproutsocial.com/My Drive/Obsidian/jordan-sprout-vault'
