@@ -70,3 +70,108 @@ class TestParseTranscript:
         all_text = " ".join(t for _, t in segments)
         assert "Meeting ended" not in all_text
         assert "editable transcript" not in all_text
+
+
+import os
+from unittest.mock import patch, MagicMock
+
+
+class TestLoadGoogleCredentials:
+    def test_raises_when_no_credentials_file(self):
+        with patch.dict(os.environ, {"GOOGLE_CREDENTIALS_FILE": "/nonexistent"}):
+            with pytest.raises(RuntimeError, match="credentials"):
+                gmeet_to_obsidian.load_google_credentials()
+
+
+class TestDiscoverTranscripts:
+    def test_finds_meet_transcripts(self):
+        mock_service = MagicMock()
+        mock_files = MagicMock()
+        mock_service.files.return_value = mock_files
+        mock_files.list.return_value.execute.return_value = {
+            "files": [
+                {
+                    "id": "abc123",
+                    "name": "Najee & Jordan - Biweekly 1:1 - 2026/03/16 11:30 EDT - Transcript",
+                    "modifiedTime": "2026-03-16T16:30:00.000Z",
+                }
+            ],
+            "nextPageToken": None,
+        }
+        results = gmeet_to_obsidian.discover_transcripts(mock_service, None)
+        assert len(results) == 1
+        assert results[0]["id"] == "abc123"
+
+
+class TestExportTranscript:
+    def test_exports_as_plain_text(self):
+        mock_service = MagicMock()
+        mock_files = MagicMock()
+        mock_service.files.return_value = mock_files
+        mock_files.export.return_value.execute.return_value = b"Some transcript text"
+        text = gmeet_to_obsidian.export_transcript(mock_service, "abc123")
+        assert text == "Some transcript text"
+        mock_files.export.assert_called_once_with(
+            fileId="abc123", mimeType="text/plain"
+        )
+
+
+class TestSync:
+    def test_creates_note_for_new_transcript(self, tmp_path):
+        state_file = tmp_path / "state.json"
+        mock_service = MagicMock()
+        mock_files = MagicMock()
+        mock_service.files.return_value = mock_files
+        mock_files.list.return_value.execute.return_value = {
+            "files": [
+                {
+                    "id": "abc123",
+                    "name": "Test Meeting - 2026/03/16 11:30 EDT - Transcript",
+                    "modifiedTime": "2026-03-16T16:30:00.000Z",
+                }
+            ],
+            "nextPageToken": None,
+        }
+        mock_files.export.return_value.execute.return_value = (
+            "Test Meeting - 2026/03/16 11:30 EDT - Transcript\n"
+            "Attendees\nJordan Shaw, Najee Shuman\n"
+            "Transcript\n"
+            "Jordan Shaw: Hello\n"
+            "Meeting ended after 00:01:00 👋\n"
+        ).encode("utf-8")
+
+        with (
+            patch.dict(os.environ, {
+                "OBSIDIAN_REST_API_KEY": "test-key",
+                "OBSIDIAN_REST_URL": "https://127.0.0.1:27124",
+            }),
+            patch.object(gmeet_to_obsidian, "STATE_FILE", state_file),
+            patch("gmeet_to_obsidian.obsidian_rest") as mock_rest,
+        ):
+            mock_rest.check_connection.return_value = True
+            mock_rest.find_note.return_value = None
+
+            gmeet_to_obsidian.sync(mock_service)
+
+            mock_rest.create_note.assert_called_once()
+            path_arg = mock_rest.create_note.call_args[0][0]
+            assert path_arg.startswith("Meetings/")
+            assert "2026-03-16" in path_arg
+
+    def test_skips_when_obsidian_unreachable(self, tmp_path):
+        state_file = tmp_path / "state.json"
+        mock_service = MagicMock()
+
+        with (
+            patch.dict(os.environ, {
+                "OBSIDIAN_REST_API_KEY": "test-key",
+                "OBSIDIAN_REST_URL": "https://127.0.0.1:27124",
+            }),
+            patch.object(gmeet_to_obsidian, "STATE_FILE", state_file),
+            patch("gmeet_to_obsidian.obsidian_rest") as mock_rest,
+        ):
+            mock_rest.check_connection.return_value = False
+
+            gmeet_to_obsidian.sync(mock_service)
+
+            mock_rest.create_note.assert_not_called()
