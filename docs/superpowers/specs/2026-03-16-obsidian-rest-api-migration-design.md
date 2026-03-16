@@ -124,7 +124,13 @@ Same behavior as current script with the write path changed.
 
 **Parsing:**
 - Exports Google Doc as plain text via Drive API `files.export`
-- Parses speaker/timestamp segments (format TBD — needs a sample transcript to confirm structure)
+- Transcript format (confirmed from sample):
+  - Header line: `<Title> - <YYYY>/<MM>/<DD> <HH>:<MM> <TZ> - Transcript`
+  - `Attendees` section: comma-separated full names
+  - `Transcript` section: lines of `Speaker Name: text`, with occasional bare timestamp markers (e.g. `00:05:00`) interspersed
+  - Footer: `Meeting ended after HH:MM:SS`
+- Parser extracts: title, date/time, attendees list, and speaker/text segments
+- Timestamp markers and empty lines are stripped; consecutive segments from the same speaker are merged (same logic as Zoom parser)
 - Falls back to raw text if parsing fails
 
 **Note creation:**
@@ -168,5 +174,4 @@ Same behavior as current script with the write path changed.
 
 ## Open Questions
 
-1. **Google Meet transcript format** — need a sample transcript to confirm the parsing logic. The speaker/timestamp format may differ from Zoom's closed captions.
-2. **`mcp-obsidian` exact config** — the `.mcp.json` shape above is approximate. Need to verify the exact command, args, and env var names from the `mcp-obsidian` package docs before implementing.
+1. **`mcp-obsidian` exact config** — the `.mcp.json` shape above is approximate. Need to verify the exact command, args, and env var names from the `mcp-obsidian` package docs before implementing.
