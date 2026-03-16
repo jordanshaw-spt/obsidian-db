@@ -2,11 +2,10 @@
 """Import Zoom meeting transcripts into an Obsidian vault as markdown notes.
 
 Watches ~/Documents/Zoom/ for meeting folders containing transcript files
-and creates corresponding notes in the vault.
+and creates corresponding notes in the vault via the Obsidian REST API.
 
 Usage:
-    python3 zoom_to_obsidian.py                  # using env vars
-    python3 zoom_to_obsidian.py /path/to/vault   # explicit vault path
+    python3 zoom_to_obsidian.py
 """
 
 import json
@@ -14,14 +13,15 @@ import logging
 import os
 import re
 import sys
-from datetime import datetime
 from pathlib import Path
+
+import obsidian_rest
 
 log = logging.getLogger("zoom-to-obsidian")
 
 ZOOM_DIR = Path.home() / "Documents" / "Zoom"
-STATE_FILE = Path.home() / ".local" / "share" / "obsidian-db" / "zoom_sync_state.json"
-FOLDER_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}) (\d{2}\.\d{2}\.\d{2}) - (.+)$")
+STATE_FILE = Path.home() / ".local" / "share" / "obsidian-sync" / "zoom_sync_state.json"
+FOLDER_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}) (\d{2}\.\d{2}\.\d{2}) (?:- )?(.+)$")
 TRANSCRIPT_FILENAME = "meeting_saved_closed_caption.txt"
 
 
@@ -72,7 +72,6 @@ def parse_transcript(text):
     if current_speaker and current_text:
         segments.append((current_speaker, " ".join(current_text)))
 
-    # Merge consecutive segments from the same speaker
     merged = []
     for speaker, text in segments:
         if merged and merged[-1][0] == speaker:
@@ -107,9 +106,9 @@ def format_new_note(meta, segments):
         "---",
         f"date: {meta['date']}",
         f"time: {meta['time']}",
-        f"type: meeting",
-        f"source: zoom",
-        f"tags: [zoom, meeting]",
+        "type: meeting",
+        "source: zoom",
+        "tags: [zoom, meeting]",
         "---",
         "",
         f"# {meta['title']}",
@@ -118,34 +117,14 @@ def format_new_note(meta, segments):
     return "\n".join(lines)
 
 
-def find_existing_note(meeting_dir, meta):
-    date_prefix = meta["date"]
-    title_words = set(meta["title"].lower().split())
-    for note_path in meeting_dir.rglob("*.md"):
-        if not note_path.stem.startswith(date_prefix):
-            continue
-        note_title_part = note_path.stem[len(date_prefix):].strip(" -").lower()
-        note_words = set(note_title_part.split())
-        if not note_words or not title_words:
-            continue
-        overlap = title_words & note_words
-        if len(overlap) >= min(len(title_words), len(note_words)) * 0.75:
-            return note_path
-    return None
-
-
-def sync(vault_path):
-    vault = Path(vault_path)
-    if not vault.exists():
-        log.error("Vault path does not exist: %s", vault)
+def sync():
+    if not obsidian_rest.check_connection():
+        log.warning("Obsidian REST API is unreachable, skipping sync")
         return
 
     if not ZOOM_DIR.exists():
         log.info("Zoom directory not found: %s", ZOOM_DIR)
         return
-
-    meeting_dir = vault / "Meetings"
-    meeting_dir.mkdir(exist_ok=True)
 
     state = load_state()
     synced = state["synced"]
@@ -178,28 +157,29 @@ def sync(vault_path):
             log.warning("Empty transcript in: %s", folder.name)
             continue
 
-        transcript_section = format_transcript_section(meta, segments)
-        existing = find_existing_note(meeting_dir, meta)
+        title_words = meta["title"].split()
+        existing_path = obsidian_rest.find_note("Meetings", meta["date"], title_words)
 
-        if existing:
-            content = existing.read_text(encoding="utf-8", errors="replace")
-            if "## Meeting Details" in content:
+        if existing_path:
+            content = obsidian_rest.get_note(existing_path)
+            transcript_section = format_transcript_section(meta, segments)
+            if content and "## Meeting Details" in content:
                 content = content[:content.index("## Meeting Details")].rstrip()
                 content += "\n" + transcript_section
-                existing.write_text(content, encoding="utf-8")
+                obsidian_rest.update_note(existing_path, content)
                 updated += 1
-                log.info("Updated transcript in: %s", existing.name)
-            else:
+                log.info("Updated transcript in: %s", existing_path)
+            elif content:
                 content = content.rstrip() + "\n" + transcript_section
-                existing.write_text(content, encoding="utf-8")
-                added += 1
-                log.info("Appended transcript to: %s", existing.name)
+                obsidian_rest.update_note(existing_path, content)
+                updated += 1
+                log.info("Appended transcript to: %s", existing_path)
         else:
             safe_title = re.sub(r'[<>:"/\\|?*]', '-', meta['title'])
-            note_path = meeting_dir / f"{meta['date']} - {safe_title}.md"
-            note_path.write_text(format_new_note(meta, segments), encoding="utf-8")
+            note_path = f"Meetings/{meta['date']} - {safe_title}.md"
+            obsidian_rest.create_note(note_path, format_new_note(meta, segments))
             added += 1
-            log.info("Created: %s", note_path.name)
+            log.info("Created: %s", note_path)
 
         synced[folder.name] = transcript_mtime
 
@@ -212,13 +192,8 @@ if __name__ == "__main__":
     import argparse
 
     parser = argparse.ArgumentParser(description="Import Zoom transcripts into Obsidian")
-    parser.add_argument("vault", nargs="?", default=os.environ.get("OBSIDIAN_VAULT"),
-                        help="Path to Obsidian vault (or set OBSIDIAN_VAULT env var)")
     parser.add_argument("--debug", action="store_true", help="Enable debug logging")
     args = parser.parse_args()
-
-    if not args.vault:
-        parser.error("vault path is required (pass as argument or set OBSIDIAN_VAULT env var)")
 
     log_dir = Path.home() / "Library" / "Logs" / "obsidian-db"
     log_dir.mkdir(parents=True, exist_ok=True)
@@ -233,4 +208,4 @@ if __name__ == "__main__":
             logging.StreamHandler(),
         ],
     )
-    sync(args.vault)
+    sync()
