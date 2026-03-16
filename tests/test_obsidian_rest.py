@@ -121,3 +121,53 @@ class TestNoteExists:
         with patch("obsidian_rest.requests.head") as mock_head:
             mock_head.return_value = MagicMock(status_code=404)
             assert obsidian_rest.note_exists("Meetings/test.md") is False
+
+
+class TestFindNote:
+    def test_finds_exact_match(self, mock_env):
+        with patch("obsidian_rest.search") as mock_search:
+            mock_search.return_value = [
+                {"filename": "Meetings/2026-03-16 - Najee & Jordan Biweekly.md", "score": 1.0}
+            ]
+            result = obsidian_rest.find_note(
+                "Meetings", "2026-03-16", ["Najee", "Jordan", "Biweekly"]
+            )
+            assert result == "Meetings/2026-03-16 - Najee & Jordan Biweekly.md"
+
+    def test_returns_none_when_no_match(self, mock_env):
+        with patch("obsidian_rest.search") as mock_search:
+            mock_search.return_value = [
+                {"filename": "Meetings/2026-03-16 - Unrelated Meeting.md", "score": 1.0}
+            ]
+            result = obsidian_rest.find_note(
+                "Meetings", "2026-03-16", ["Najee", "Jordan", "Biweekly"]
+            )
+            assert result is None
+
+    def test_ignores_notes_outside_folder(self, mock_env):
+        with patch("obsidian_rest.search") as mock_search:
+            mock_search.return_value = [
+                {"filename": "Other/2026-03-16 - Najee & Jordan Biweekly.md", "score": 1.0}
+            ]
+            result = obsidian_rest.find_note(
+                "Meetings", "2026-03-16", ["Najee", "Jordan", "Biweekly"]
+            )
+            assert result is None
+
+    def test_fuzzy_match_with_75_percent_overlap(self, mock_env):
+        with patch("obsidian_rest.search") as mock_search:
+            mock_search.return_value = [
+                {"filename": "Meetings/2026-03-16 - Najee Jordan 1on1.md", "score": 1.0}
+            ]
+            result = obsidian_rest.find_note(
+                "Meetings", "2026-03-16", ["Najee", "Jordan"]
+            )
+            assert result == "Meetings/2026-03-16 - Najee Jordan 1on1.md"
+
+    def test_returns_none_on_empty_results(self, mock_env):
+        with patch("obsidian_rest.search") as mock_search:
+            mock_search.return_value = []
+            result = obsidian_rest.find_note(
+                "Meetings", "2026-03-16", ["Najee", "Jordan"]
+            )
+            assert result is None
