@@ -20,12 +20,15 @@ log = logging.getLogger("gmeet-to-obsidian")
 DOWNLOADS_DIR = Path.home() / "Downloads"
 
 HEADER_RE = re.compile(
-    r"^(.+?) - (\d{4})/(\d{2})/(\d{2}) (\d{2}:\d{2}) (\w+) - Transcript$"
+    r"^(?:#+ )?\*{0,2}(.+?)\s*\\?-\s*(\d{4})/(\d{2})/(\d{2})\s+(\d{2}:\d{2})\s+(\w+)\s*\\?-\s*Transcript\*{0,2}$"
 )
-TIMESTAMP_RE = re.compile(r"^\d{2}:\d{2}:\d{2}$")
-SPEAKER_RE = re.compile(r"^(.+?):\s+(.+)$")
-FOOTER_RE = re.compile(r"^Meeting ended after")
-DISCLAIMER_RE = re.compile(r"^This editable transcript")
+FILENAME_RE = re.compile(
+    r"^(.+?)\s*-\s*(\d{4})_(\d{2})_(\d{2})\s+(\d{2})_(\d{2})\s+(\w+)\s*-\s*(?:Transcript|Notes by .+)\.md$"
+)
+TIMESTAMP_RE = re.compile(r"^(?:###\s+)?\d{2}:\d{2}:\d{2}$")
+SPEAKER_RE = re.compile(r"^\*{0,2}([^*:]+)\*{0,2}:\*{0,2}\s+(.+?)(?:\s{2,})?$")
+FOOTER_RE = re.compile(r"^(?:###\s+)?(?:Meeting ended after|Transcription ended after)")
+DISCLAIMER_RE = re.compile(r"^\*?This editable transcript")
 
 
 def parse_header(line):
@@ -33,7 +36,7 @@ def parse_header(line):
     if not match:
         return None
     return {
-        "title": match.group(1),
+        "title": match.group(1).replace("\\", ""),
         "date": f"{match.group(2)}-{match.group(3)}-{match.group(4)}",
         "time": match.group(5),
         "timezone": match.group(6),
@@ -44,12 +47,28 @@ def parse_attendees(line):
     return [name.strip() for name in line.split(",") if name.strip()]
 
 
-def parse_gmeet_transcript(text):
+def parse_meta_from_filename(filename):
+    match = FILENAME_RE.match(filename)
+    if not match:
+        return None
+    return {
+        "title": match.group(1).strip(),
+        "date": f"{match.group(2)}-{match.group(3)}-{match.group(4)}",
+        "time": f"{match.group(5)}:{match.group(6)}",
+        "timezone": match.group(7),
+    }
+
+
+def parse_gmeet_transcript(text, filename=None):
     lines = text.strip().splitlines()
     if not lines:
         return None, [], []
 
     meta = parse_header(lines[0])
+
+    if not meta and filename:
+        meta = parse_meta_from_filename(filename)
+
     if not meta:
         return None, [], []
 
@@ -59,13 +78,14 @@ def parse_gmeet_transcript(text):
     current_speaker = None
     current_text = []
 
-    for line in lines[1:]:
+    for line in lines[1:] if meta else lines:
         stripped = line.strip()
 
-        if stripped == "Attendees":
+        clean = re.sub(r"^#+\s*", "", stripped).strip("* ").replace("\\", "")
+        if clean == "Attendees":
             section = "attendees"
             continue
-        elif stripped == "Transcript":
+        elif clean == "Transcript" or re.match(r".+- Transcript$", clean):
             section = "transcript"
             continue
 
@@ -101,6 +121,9 @@ def parse_gmeet_transcript(text):
 
     if current_speaker and current_text:
         segments.append((current_speaker, " ".join(current_text)))
+
+    if not attendees and segments:
+        attendees = sorted(set(s for s, _ in segments))
 
     return meta, attendees, segments
 
@@ -162,7 +185,7 @@ def sync():
 
     for md_file in sorted(DOWNLOADS_DIR.glob("*.md")):
         text = md_file.read_text(encoding="utf-8", errors="replace")
-        meta, attendees, segments = parse_gmeet_transcript(text)
+        meta, attendees, segments = parse_gmeet_transcript(text, md_file.name)
 
         if not meta or not segments:
             continue
